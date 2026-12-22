@@ -28,9 +28,9 @@ const DRAWN = {
   sick: face("#b5d979", '<path d="M30 68q5-7 10 0t10 0 10 0 10 0"/>', '<path d="M27 36l12 10M39 36L27 46M61 36l12 10M73 36L61 46"/>'),
   confused: face("#ffe9a8", '<path d="M36 72l28-8M24 30l14-3M62 24l14 6"/><path d="M80 8c8-6 18 4 8 10-3 2-3 4-3 6" stroke="#d8443c"/>')
 };
-const cache = {};
+const cache = {}, wordPic = w => S(`<text x="50" y="50" text-anchor="middle" dominant-baseline="central" fill="#1a2154" stroke="none" font-family="Trebuchet MS,Arial,sans-serif" font-weight="700" font-size="${Math.min(46, 150 / Math.max(2, w.length))}">${esc(w)}</text>`);
 const src = p => { if (/^data:image\//.test(p || "")) return p;
-  p = p || "@me"; return cache[p] ||= "data:image/svg+xml," + encodeURIComponent(p[0] === "@" ? DRAWN[p.slice(1)] || DRAWN.me : SYMBOLS[p] || DRAWN.star); };
+  p = p || "@me"; return cache[p] ||= "data:image/svg+xml," + encodeURIComponent(p.startsWith("@t:") ? wordPic(p.slice(3)) : p[0] === "@" ? DRAWN[p.slice(1)] || DRAWN.me : SYMBOLS[p] || DRAWN.star); };
 const img = (p, c = "") => `<img src="${esc(src(p))}" alt="" class="${c}">`;
 const I = b => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${b}</svg>`;
 const ico = { say: I('<path d="M4 9v6h4l5 4V5L8 9z" fill="currentColor"/><path d="M16.500 8.500a5 5 0 010 7M19 6a9 9 0 010 12"/>'), del: I('<path d="M9 5h12v14H9l-6-7zM12 9l5 6M17 9l-5 6"/>'), bin: I('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
@@ -59,7 +59,7 @@ async function flush() {
     const N = {}; s.docs.forEach(d => N[d.id] = d.data());
     for (const k in dirty) if (D[k]) N[k] = D[k]; else delete N[k];
     const same = JSON.stringify(Object.entries(N).sort()) === JSON.stringify(Object.entries(D).sort());
-    D = N; keep(); if (!col) { col = c; flush(); }
+    D = N; keep(); if (!col) { col = c; flush(); } fixSlots();
     if (!same && (tab === "talk" || tab === "about" || (tab === "day" && !timer) || (tab === "rules" && !story))) draw();
   }, () => {});
 } catch {} })();
@@ -67,7 +67,13 @@ addEventListener("online", flush);
 const prefs = () => D.prefs || {}, about = () => D.about || {}, day = () => D.day?.items || DAY.map(([id, name, pic]) => ({ id, name, pic }));
 const own = p => Object.keys(D).filter(k => k.startsWith(p)).sort().map(k => ({ ...D[k], id: k }));
 const done = () => D.done?.date === today() ? D.done.ids : [];
-const words = c => [...c.words.map(([id, t, pic, k, say]) => ({ id, t, pic, k, say })), ...own("w-").filter(w => w.cat === c.id).map(w => ({ ...w, k: w.cat === "people" ? "p" : w.cat === "places" ? "l" : "n" }))];
+const FULLCATS = ["food", "play", "places", "things"];
+const words = c => c.words.map(([id, t, pic, k, say]) => { const np = NP[id] || (FULLCATS.includes(c.id) && !say ? t : ""); return { id, t, pic, k, say, np, full: np ? `I want ${np}, please.` : "" }; });
+const mine = c => own("w-").filter(w => w.cat === c.id).sort((a, b) => a.slot - b.slot).map(w => ({ ...w, k: { people: "p", places: "l", say: "s" }[w.cat] || "n", np: w.say ? "" : w.t, full: FULLCATS.includes(w.cat) && !w.say ? w.cat === "places" ? `I want to go to ${w.t}.` : `I want ${w.t}, please.` : "" }));
+const every = c => [...words(c), ...mine(c)];
+/* Every added word keeps one numbered place for good, so buttons never shift. */
+const freeSlot = (cat, skip) => { const used = own("w-").filter(w => w.cat === cat && w.id !== skip && w.slot != null).map(w => w.slot); return used.length ? Math.max(...used) + 1 : 0; };
+const fixSlots = () => own("w-").forEach(w => { if (w.slot == null) { const v = { ...w, slot: freeSlot(w.cat, w.id) }; delete v.id; put(w.id, v); } });
 const allRules = () => [...RULES, ...own("r-").map(r => ({ ...r, g: "mine", steps: r.steps.map(s => [s.pic, s.t]) }))];
 
 /* ---------- voice ---------- */
@@ -93,31 +99,59 @@ function say(t) {
 
 /* ---------- screens ---------- */
 const TABS = [["talk", "Talk", "talk_2"], ["rules", "Rules", "zebra_crossing"], ["day", "My day", "calendar"], ["about", "About me", "@me"]];
-let tab = "talk", cat = "words", said = [], story = null, timer = null, tick = 0, open = "", unlocked = false, sum = null, draft = {};
+const PAGE1 = () => prefs().first || "say";
+let typed = "", tab = "talk", cat = PAGE1(), said = [], story = null, timer = null, tick = 0, open = "", unlocked = false, sum = null, draft = {};
 try { said = JSON.parse(sessionStorage.said || "[]"); draft = JSON.parse(localStorage.mvdraft || "{}"); } catch {}
 const saveDraft = () => { try { localStorage.mvdraft = JSON.stringify(draft); } catch {} };
 const tile = (w, x = "") => `<button class="tile ${esc(w.k)} ${x}" data-w="${esc(w.id)}">${img(w.pic)}<span>${esc(w.t)}</span></button>`;
 const quick = QUICK.map(([id, t, pic, k, say]) => ({ id, t, pic, k, say }));
 
+const phone = Math.min(screen.width, screen.height) < 600, colKey = phone ? "colsS" : "colsL";
+const cols = () => prefs()[colKey] || (phone ? 4 : 6) - (prefs().big ? 1 : 0);
 function drawNav() { $("#nav").innerHTML = TABS.map(([id, t, p]) => `<button data-tab="${id}" ${tab === id ? 'aria-current="page"' : ""}>${img(p)}${t}</button>`).join("") + `<button data-tab="adult" aria-label="Grown-ups" ${tab === "adult" ? 'aria-current="page"' : ""}>${ico.lock}</button>`; }
 function draw() {
   const sc = view.querySelector(".board,.scrolly")?.scrollTop || 0, was = view.dataset.at; view.dataset.at = tab + cat;
-  document.documentElement.style.setProperty("--t", prefs().big ? "170px" : ""); if (!prefs().big) document.documentElement.style.removeProperty("--t");
+  document.documentElement.style.setProperty("--c", cols());
   drawNav(); ({ talk, rules, day: myDay, about: card, adult })[tab]();
   const el = view.querySelector(".board,.scrolly"); if (el && was === tab + cat) el.scrollTop = sc;
 }
 function go(t) { tab = t; story = null; if (t !== "adult") unlocked = false; sum = null; draw(); }
 
-function strip() { const el = $(".said"); el.innerHTML = said.length ? said.map(w => `<div>${img(w.pic)}${esc(w.t)}</div>`).join("") : "<p>Tap the pictures</p>"; el.scrollLeft = 1e5; try { sessionStorage.said = JSON.stringify(said); } catch {} }
+function strip() { const el = $(".said"); el.innerHTML = said.length || typed ? said.map(w => `<div>${img(w.pic)}${esc(w.t)}</div>`).join("") + (typed ? `<b class="typed">${esc(typed)}</b>` : "") : "<p>Tap the pictures</p>"; el.scrollLeft = 1e5; try { sessionStorage.said = JSON.stringify(said); } catch {} }
+const cell = (w, hid) => w && !hid.includes(w.id) ? tile(w) : "<i></i>";
+function board(c, hid) {
+  if (c.id === "abc") return keys();
+  const m = mine(c), n = m.length ? m.at(-1).slot + 1 : 0, w = words(c), get = id => w.find(x => x.id === id);
+  return (c.groups ? c.groups.map(([t, l]) => `<h2>${t}</h2><div class="grid lines">${l.map(x => cell(get(x[0]), hid)).join("")}</div>`).join("") : `<div class="grid">${w.map(x => cell(x, hid)).join("")}</div>`)
+    + (n ? `<h2>${c.groups ? "Our sentences" : "Our words"}</h2><div class="grid ${c.groups ? "lines" : ""}">${Array.from({ length: n }, (_, i) => cell(m.find(x => x.slot === i), hid)).join("")}</div>` : "");
+}
+const KEYS = { qwerty: ["qwertyuiop", "asdfghjkl'", "zxcvbnm"], abc: ["abcdefghi", "jklmnopqr", "stuvwxyz'"] };
+const keys = () => `<div class="kb"><div class="sugg" aria-live="polite"></div>${(KEYS[prefs().keys] || KEYS.qwerty).map((l, i) => `<div class="keys">${[...l].map(k => `<button data-key="${esc(k)}">${esc(k)}</button>`).join("")}${i === 2 ? `<button data-key="del" class="wide" aria-label="Delete letter">${ico.del}</button>` : ""}</div>`).join("")}<div class="keys"><button data-cat="${PAGE1() === "abc" ? "say" : PAGE1()}" class="wide pics" aria-label="Back to pictures">${img("talk_2")}</button><button data-key="space" class="space">Add word</button><button data-do="speak" class="wide speakk" aria-label="Say it all">${ico.say}</button></div></div>`;
+const bank = () => CATS.filter(c => c.id !== "say").flatMap(every);
+function guess() { const el = $(".sugg"); if (!el) return; const q = typed.toLowerCase(), seen = {}; 
+  el.innerHTML = q ? bank().filter(w => { const l = w.t.toLowerCase(); return l.startsWith(q) && !seen[l] && (seen[l] = 1); }).sort((a, b) => a.t.length - b.t.length).slice(0, 4).map(w => `<button data-guess="${esc(w.id)}">${img(w.pic)}<span>${esc(w.t)}</span></button>`).join("") : "<p>Type a letter to see pictures</p>"; }
+function commit() { const q = typed.trim(); typed = ""; if (!q) return ""; const w = bank().find(w => w.t.toLowerCase() === q.toLowerCase()); addWord(w || { t: q === "i" ? "I" : q, pic: "@t:" + q, k: "n" }); return said.at(-1).t; }
 function talk() {
   const c = CATS.find(c => c.id === cat), hid = prefs().hidden || [];
-  view.innerHTML = `<div class="strip"><div class="said" aria-live="polite"></div><button class="speak" data-do="speak" aria-label="Say it all">${ico.say}</button><button data-do="undo" aria-label="Remove last picture">${ico.del}</button><button data-do="clear" aria-label="Clear all">${ico.bin}</button></div>
+  view.innerHTML = `<div class="strip"><div class="said" aria-live="polite"></div><button class="speak" data-do="speak" aria-label="Say it all">${ico.say}</button><button data-do="undo" aria-label="Remove last">${ico.del}</button><button data-do="clear" aria-label="Clear all">${ico.bin}</button></div>
   <div class="quick">${quick.map(w => tile(w)).join("")}</div>
-  <div class="cats">${CATS.map(c => `<button data-cat="${c.id}" aria-pressed="${c.id === cat}">${img(c.pic)}<span>${c.name}</span></button>`).join("")}</div>
-  <div class="board"><div class="grid">${words(c).filter(w => !hid.includes(w.id)).map(w => tile(w)).join("")}</div></div>`;
-  strip();
+  <div class="cats ${cat === "abc" ? "typing" : ""}">${CATS.map(c => `<button data-cat="${c.id}" aria-pressed="${c.id === cat}">${img(c.pic)}<span>${c.name}</span></button>`).join("")}</div>
+  <div class="board">${board(c, hid)}</div>`;
+  strip(); guess();
 }
-const sentence = () => said.map((w, i) => said.length > 1 ? (i && said[i - 1].t.startsWith("I ") && !/^I /.test(w.t) ? w.t : w.say || w.t) : w.say || w.t).join(" ").replace(/\bI (don't )?want eat\b/, "I $1want to eat").replace(/\bI (don't )?(want|like) (go|drink|play|look|draw|swim|dance|sleep)\b/, "I $1$2 to $3");
+const NOTO = ["want", "dontwant", "like", "dislike", "give", "come", "show"], starter = p => /^I (don't )?(want|like)$/.test(p?.t || "");
+const link = p => p && (p.k === "v" || p.k === "g" || starter(p));
+/* How word i sounds inside the sentence s. */
+function part(s, i) {
+  const w = s[i], p = s[i - 1];
+  if (!i) return s.length === 1 && w.full && !prefs().single ? w.full : w.say || w.t;
+  if (starter(p)) { if (w.np && !(/like/.test(p.t) && !w.np.startsWith("to "))) return w.np; if (w.k === "v" && !NOTO.includes(w.id)) return "to " + w.t; return w.t; }
+  if (p.id === "go" && w.np?.startsWith("to go ")) return w.np.slice(6);
+  if (link(p)) return w.t;
+  return w.say ? ", " + w.say : w.t;
+}
+const sentence = () => said.map((_, i) => part(said, i)).join(" ").replace(/[?.!]* , /g, ", ");
+const addWord = w => { said.push({ id: w.id, t: w.t, pic: w.pic, say: w.say || "", k: w.k, np: w.np, full: w.full }); };
 
 function rules() {
   if (story) return story.quiz ? quiz() : step();
@@ -162,16 +196,16 @@ function card() {
 function adult() {
   if (!unlocked) { sum ||= [3 + Math.floor(Math.random() * 6), 6 + Math.floor(Math.random() * 4)];
     view.innerHTML = `<form class="gate" id="gate"><h1>Grown-ups</h1><label>What is ${sum[0]} × ${sum[1]}?<input id="ans" inputmode="numeric" autocomplete="off"></label><button class="btn sun">Open</button></form>`; return; }
-  const a = about(), p = prefs(), hid = p.hidden || [], dw = draft.word ||= { t: "", say: "", cat: "food", pic: "@star" }, dr = draft.rule ||= { title: "", pic: "@star", steps: [{ pic: "@star", t: "" }, { pic: "@star", t: "" }] };
+  const a = about(), p = prefs(), hid = p.hidden || [], dw = draft.word ||= { t: "", say: "", cat: "say", pic: "@star" }, dr = draft.rule ||= { title: "", pic: "@star", steps: [{ pic: "@star", t: "" }, { pic: "@star", t: "" }] };
   const D_ = (id, t, b) => `<details data-id="${id}" ${open === id ? "open" : ""}><summary>${t}</summary>${b}</details>`, pb = (k, pic) => `<button type="button" class="pbtn" data-pick="${k}" aria-label="Choose picture">${img(pic)}</button>`;
   const photo = k => `<label class="btn alt" style="margin:0;display:inline-grid;place-items:center;cursor:pointer">Use a photo<input type="file" accept="image/*" data-photo="${k}" style="position:absolute;opacity:0;width:1px;height:1px"></label>`;
   view.innerHTML = `<div class="scrolly"><div class="adult"><div class="row"><h1 style="flex:1;margin:0">Grown-ups</h1><claude-share></claude-share></div><p class="note" id="sync">${syncNote}</p>
   ${D_("about", "About me card", `<p>People see this card when your child needs help from someone new. Fill in what is useful.</p><div class="row"><span class="pbtn" style="flex:none">${img(a.photo || "@me")}</span>${photo("about")}${a.photo ? '<button class="btn alt" data-do="nophoto">Remove photo</button>' : ""}</div><div class="cols"><label>Child's name<input id="ab-name" data-ab="name" value="${esc(a.name)}"></label>${FIELDS.map(([k, t]) => `<label>${t}${/who|phone/.test(k) ? `<input id="ab-${k}" data-ab="${k}" ${k === "phone" ? 'type="tel"' : ""} value="${esc(a[k])}">` : `<textarea id="ab-${k}" data-ab="${k}" rows="2">${esc(a[k])}</textarea>`}</label>`).join("")}</div>`)}
-  ${D_("word", "Add a word or photo", `<p>Real photos work well for family, favourite food and toys.</p><div class="row">${pb("word", dw.pic)}${photo("word")}</div><div class="cols"><label>Word on the button<input id="w-t" data-dw="t" value="${esc(dw.t)}"></label><label>What the app says (if different)<input id="w-say" data-dw="say" value="${esc(dw.say)}"></label><label>Page<select id="w-cat" data-dw="cat">${CATS.map(c => `<option value="${c.id}" ${c.id === dw.cat ? "selected" : ""}>${c.name}</option>`).join("")}</select></label></div><button class="btn sun" data-do="addword">Add word</button><div id="mywords">${own("w-").map(w => `<div class="row" style="margin-top:10px"><span class="pbtn" style="flex:none">${img(w.pic)}</span><span>${esc(w.t)}</span><button class="btn alt" data-del="${esc(w.id)}">Delete</button></div>`).join("")}</div>`)}
-  ${D_("hide", "Show and hide words", `<p>Start with fewer pictures if the board is too busy. Tap a picture to hide it or bring it back. The others may move up, so change this rarely.</p>${CATS.map(c => `<h2>${c.name}</h2><div class="grid">${words(c).map(w => tile(w, hid.includes(w.id) ? "off" : "").replace("data-w", "data-hide")).join("")}</div>`).join("")}`)}
+  ${D_("word", "Add a word, sentence or photo", `<p>Real photos work well for family, favourite food and toys. For a one-tap sentence, choose the page <b>Sentences</b> and type the whole sentence.</p><div class="row">${pb("word", dw.pic)}${photo("word")}</div><div class="cols"><label>Word or sentence on the button<input id="w-t" data-dw="t" value="${esc(dw.t)}"></label><label>What the app says (if different)<input id="w-say" data-dw="say" value="${esc(dw.say)}"></label><label>Page<select id="w-cat" data-dw="cat">${CATS.filter(c => c.id !== "abc").map(c => `<option value="${c.id}" ${c.id === dw.cat ? "selected" : ""}>${c.name}</option>`).join("")}</select></label></div><button class="btn sun" data-do="addword">Add it</button><div id="mywords">${own("w-").map(w => `<div class="row" style="margin-top:10px"><span class="pbtn" style="flex:none">${img(w.pic)}</span><span>${esc(w.t)}</span><button class="btn alt" data-del="${esc(w.id)}">Delete</button></div>`).join("")}</div>`)}
+  ${D_("hide", "Show and hide words", `<p>Start with fewer pictures if the board is too busy. Tap a picture to hide it or bring it back. A hidden button leaves an empty space, so the others never move.</p>${CATS.filter(c => c.id !== "abc").map(c => `<h2>${c.name}</h2><div class="grid">${every(c).map(w => tile(w, hid.includes(w.id) ? "off" : "").replace("data-w", "data-hide")).join("")}</div>`).join("")}`)}
   ${D_("day", "Plan the day", `${day().map((x, i) => `<div class="row">${pb("day:" + x.id, x.pic)}<input id="dy-${esc(x.id)}" data-day="${esc(x.id)}" value="${esc(x.name)}" aria-label="Activity"><button class="btn alt" data-up="${i}" ${i ? "" : "disabled"} aria-label="Move ${esc(x.name)} up">Up</button><button class="btn alt" data-dayx="${esc(x.id)}">Delete</button></div>`).join("")}<button class="btn sun" data-do="addday">Add activity</button> <button class="btn alt" data-do="untick">Clear today's ticks</button>`)}
   ${D_("rule", "Write your own rule", `<p>Use short sentences that start with “I”. Say what to do, not only what to avoid. One idea for each picture.</p><div class="row">${pb("rule", dr.pic)}<input id="r-title" data-dr="title" placeholder="Name of the rule" aria-label="Name of the rule" value="${esc(dr.title)}"></div>${dr.steps.map((s, i) => `<div class="row">${pb("step:" + i, s.pic)}<input id="r-s${i}" data-step="${i}" placeholder="Step ${i + 1}" aria-label="Step ${i + 1}" value="${esc(s.t)}"></div>`).join("")}<button class="btn alt" data-do="addstep">Add a step</button> <button class="btn sun" data-do="saverule">Save rule</button><p class="note" id="rnote"></p>${own("r-").map(r => `<div class="row"><span class="pbtn" style="flex:none">${img(r.pic)}</span><span>${esc(r.title)}</span><button class="btn alt" data-del="${esc(r.id)}">Delete</button></div>`).join("")}`)}
-  ${D_("voice", "Voice and screen", `<label>Voice<select id="voice" data-pref="voice"><option value="">Device voice</option>${tts ? `<option value="claude" ${p.voice === "claude" ? "selected" : ""}>Claude voice (needs internet)</option>` : ""}${voices().map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === p.voice ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("")}</select></label><label>Speed<input id="rate" type="range" min="0.6" max="1.3" step="0.1" data-pref="rate" value="${p.rate || .9}"></label><label class="tick"><input id="mute" type="checkbox" data-pref="quiet" ${p.quiet ? "checked" : ""}>Stay silent until Speak is tapped</label><label class="tick"><input id="bigt" type="checkbox" data-pref="big" ${p.big ? "checked" : ""}>Bigger pictures</label><button class="btn sun" data-do="test">Test the voice</button><p class="note" id="vnote"></p>`)}
+  ${D_("voice", "Voice and screen", `<label>Voice<select id="voice" data-pref="voice"><option value="">Device voice</option>${tts ? `<option value="claude" ${p.voice === "claude" ? "selected" : ""}>Claude voice (needs internet)</option>` : ""}${voices().map(v => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === p.voice ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("")}</select></label><label>Speed<input id="rate" type="range" min="0.6" max="1.3" step="0.1" data-pref="rate" value="${p.rate || .9}"></label><label class="tick"><input id="mute" type="checkbox" data-pref="quiet" ${p.quiet ? "checked" : ""}>Stay silent until Speak is tapped</label><label class="tick"><input id="single" type="checkbox" data-pref="single" ${p.single ? "checked" : ""}>Say one word per tap (“apple”), not a whole sentence (“I want an apple, please”)</label><div class="cols"><label>Buttons in each row on this device<select id="colsel" data-pref="${colKey}">${(phone ? [2, 3, 4, 5] : [3, 4, 5, 6, 7, 8]).map(n => `<option ${n === cols() ? "selected" : ""}>${n}</option>`).join("")}</select></label><label>First page when the app opens<select id="first" data-pref="first">${CATS.map(c => `<option value="${c.id}" ${c.id === PAGE1() ? "selected" : ""}>${c.name}</option>`).join("")}</select></label><label>Keyboard letters<select id="kbd" data-pref="keys"><option value="qwerty">QWERTY</option><option value="abc" ${p.keys === "abc" ? "selected" : ""}>ABC order</option></select></label></div><p class="note">Choose the number of buttons once and keep it. Changing it moves every button.</p><button class="btn sun" data-do="test">Test the voice</button><p class="note" id="vnote"></p>`)}
   ${window.claude ? "" : D_("backup", "Backup and second device", `<p>Everything you add stays only on this device. Save a backup file, then open it on the other device to copy his words, photos and rules across.</p><button class="btn sun" data-do="backup">Save a backup</button> <label class="btn alt" style="margin:8px 0;display:inline-grid;place-items:center;cursor:pointer">Open a backup<input id="restore" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px"></label><p class="note" id="bnote">Opening a backup replaces everything on this device.</p>`)}
   ${D_("tips", "How to start", `<p>Use it yourself first. Tap “I want” and “water” while you talk, so he sees that pictures make words.</p><p>Answer every message, even a mistake. When he taps “Stop” or “No”, respect it when it is safe to. That teaches him that his voice works.</p><p>Keep the device near him all day, with the sound up. Don't take it away as a punishment. It is his voice.</p><p>Read one rule at a calm time, before he needs it. Practise it in the real place, holding his hand. Knowing a road rule in the app does not mean he is safe near traffic alone.</p><p>A speech and language therapist can help you choose the first words and check that this kind of board suits him.</p>`)}
   <p class="note">Pictures: Mulberry Symbols © Steve Lee, <a href="https://creativecommons.org/licenses/by-sa/4.0/" style="color:inherit">CC BY-SA 4.0</a>. Feelings and signs drawn for this app.</p></div></div>`;
@@ -195,7 +229,7 @@ $("#plist").addEventListener("click", e => { const b = e.target.closest("[data-p
 $("#nav").addEventListener("click", e => { const b = e.target.closest("[data-tab]"); if (!b) return; go(b.dataset.tab); const t = TABS.find(t => t[0] === b.dataset.tab); if (t && !prefs().quiet) say(t[1]); });
 const flash = b => { b.classList.add("on"); setTimeout(() => b.classList.remove("on"), 500); };
 const DO = {
-  speak() { say(sentence()); }, undo() { said.pop(); strip(); }, clear() { said = []; strip(); },
+  speak() { commit(); strip(); guess(); say(sentence()); }, undo() { if (typed) typed = typed.slice(0, -1); else said.pop(); strip(); guess(); }, clear() { said = []; typed = ""; strip(); guess(); },
   leave() { story = null; draw(); }, again() { say(line()); },
   prev() { if (story.i) { story.i--; draw(); say(line()); } },
   next() { if (story.i < story.r.steps.length - 1) story.i++; else if (story.r.q) { story.quiz = true; story.order = Math.random() < .5 ? ["yes", "no"] : ["no", "yes"]; } else return win(); draw(); say(line()); },
@@ -204,7 +238,7 @@ const DO = {
     const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); },
   intro() { say(intro()); }, test() { say("Hello. This is my voice."); },
   nophoto() { put("about", { ...about(), photo: "" }); draw(); },
-  addword() { const w = draft.word; if (!w.t.trim()) return $("#w-t").focus(); put(uid("w-"), { t: w.t.trim(), say: w.say.trim(), cat: w.cat, pic: w.pic }); draft.word = null; saveDraft(); draw(); },
+  addword() { const w = draft.word; if (!w.t.trim()) return $("#w-t").focus(); put(uid("w-"), { t: w.t.trim(), say: w.say.trim(), cat: w.cat, pic: w.pic, slot: freeSlot(w.cat) }); draft.word = null; saveDraft(); draw(); },
   addday() { put("day", { items: [...day(), { id: uid("d"), name: "New activity", pic: "@star" }] }); draw(); },
   untick() { put("done", { date: today(), ids: [] }); draw(); },
   addstep() { draft.rule.steps.push({ pic: "@star", t: "" }); saveDraft(); draw(); },
@@ -213,7 +247,11 @@ const DO = {
 view.addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return; const d = b.dataset;
   if (d.w) { flash(b); const q = quick.find(w => w.id === d.w); if (q) return say(q.say);
-    const w = words(CATS.find(c => c.id === cat)).find(w => w.id === d.w); if (!w) return; said.push({ t: w.t, pic: w.pic, say: w.say || "" }); strip(); if (!prefs().quiet) say(w.say || w.t); }
+    const w = every(CATS.find(c => c.id === cat)).find(w => w.id === d.w); if (!w) return;
+    if (cat === "say") return say(w.say || w.t);
+    addWord(w); strip(); if (!prefs().quiet) say(part(said, said.length - 1).replace(/^, /, "")); }
+  else if (d.key) { flash(b); if (d.key === "del") { if (typed) typed = typed.slice(0, -1); else said.pop(); } else if (d.key === "space") { const w = commit(); if (w && !prefs().quiet) say(w); } else typed += d.key; strip(); guess(); }
+  else if (d.guess) { const w = bank().find(w => w.id === d.guess); typed = ""; addWord(w); strip(); guess(); if (!prefs().quiet) say(w.t); }
   else if (d.cat) { cat = d.cat; draw(); if (!prefs().quiet) say(CATS.find(c => c.id === cat).name); }
   else if (d.rule) { story = { r: allRules().find(r => r.id === d.rule), i: 0 }; draw(); say(story.r.title + ". " + line()); }
   else if (d.ans) { const r = story.r; if (d.ans === "yes") { if (b.classList.contains("right")) return; b.classList.add("right"); say(r.yes[1] + "."); const s = story; setTimeout(() => { if (story === s) win(); }, 1700); } else { b.classList.add("dim"); say("Let's try the other one. " + r.yes[1] + "."); } }
@@ -231,13 +269,13 @@ view.addEventListener("submit", e => { e.preventDefault(); if (+$("#ans").value 
 view.addEventListener("input", e => { const t = e.target, d = t.dataset;
   if (d.dw) { draft.word[d.dw] = t.value; saveDraft(); } else if (d.dr) { draft.rule[d.dr] = t.value; saveDraft(); } else if (d.step) { draft.rule.steps[d.step].t = t.value; saveDraft(); }
   else if (d.ab) put("about", { ...about(), [d.ab]: t.value }); else if (d.day) put("day", { items: day().map(x => x.id === d.day ? { ...x, name: t.value } : x) });
-  else if (d.pref) { put("prefs", { ...prefs(), [d.pref]: t.type === "checkbox" ? t.checked : t.type === "range" ? +t.value : t.value }); if (d.pref === "big") draw(); } });
+  else if (d.pref) { put("prefs", { ...prefs(), [d.pref]: t.type === "checkbox" ? t.checked : t.type === "range" ? +t.value : t.value }); if (d.pref === colKey) { put("prefs", { ...prefs(), [colKey]: +t.value }); draw(); } } });
 view.addEventListener("change", async e => {
   if (e.target.id === "restore" && e.target.files[0]) { let o; try { o = JSON.parse(await e.target.files[0].text()); } catch {}
     if (o?.app !== "my-voice" || !o.D || typeof o.D !== "object") { $("#bnote").textContent = "That file is not a My voice backup."; return; }
-    const old = D; D = o.D; if (!keep()) { D = old; keep(); $("#bnote").textContent = "There was not enough space to open this backup."; return; } draw(); $("#bnote").textContent = "Done. The backup is on this device now."; return; }
+    const old = D; D = o.D; if (keep()) fixSlots(); else { D = old; keep(); $("#bnote").textContent = "There was not enough space to open this backup."; return; } draw(); $("#bnote").textContent = "Done. The backup is on this device now."; return; }
    const k = e.target.dataset.photo, f = e.target.files?.[0]; if (k && f) shrink(f, u => setPic(k, u)); });
 let shown = today(); setInterval(() => { if (today() !== shown) { shown = today(); if (tab === "day") draw(); } }, 60000);
 try { synth?.addEventListener?.("voiceschanged", () => { if (tab === "adult" && open === "voice") draw(); }); } catch {}
-draw();
+fixSlots(); draw();
 }
