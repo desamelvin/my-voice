@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>My voice</title>
+<meta name="claude:search" content="A talking picture board for a child who does not speak. Tap pictures to say words and sentences aloud, follow step-by-step life rules with pictures, tick off a picture day plan, use a waiting timer and show an About me card. Grown-ups can add photos, words and rules. Calm periwinkle screen with large white picture tiles. Also known as an AAC app, communication board or social stories.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="app.css">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="My voice"><meta name="theme-color" content="#27306f"><meta name="robots" content="noindex">
+</head><body>
+<main id="view" tabindex="-1"></main>
+<nav id="nav" aria-label="Main"></nav>
+<dialog id="picker" aria-label="Choose a picture"><div class="phead"><input id="pfind" type="search" placeholder="Search pictures" aria-label="Search pictures"><button class="btn" id="pclose">Close</button></div><div id="plist"></div></dialog>
+<script src="data.js"></script><script src="symbols.js"></script><script src="app.js"></script>
+<script>
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+navigator.storage?.persist?.();
+</script>
+</body></html>
